@@ -7,6 +7,7 @@ import (
 	"html"
 	"math"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -65,11 +66,13 @@ var michaelpageCountries = map[string]string{
 	"michaelpage.ae": "ae", "michaelpage.co.uk": "gb", "michaelpage.fr": "fr", "michaelpage.de": "de",
 	"michaelpage.nl": "nl", "michaelpage.es": "es", "michaelpage.it": "it", "michaelpage.ch": "ch",
 	"michaelpage.pt": "pt", "michaelpage.be": "be", "michaelpage.at": "at", "michaelpage.ie": "ie",
-	"michaelpage.pl": "pl", "michaelpage.co.za": "za", "michaelpage.co.nz": "nz",
+	"michaelpage.pl": "pl", "michaelpage.co.za": "za", "michaelpage.co.nz": "nz", "michaelpage.com.tr": "tr",
 }
 
 // michaelpageRef matches a posting's path; the number after the creation month is the identity.
 var michaelpageRef = regexp.MustCompile(`/job-detail/[^/]+/ref/jn-\d{6}-(\d+)/?$`)
+
+var michaelpageRefMonth = regexp.MustCompile(`/ref/jn-(\d{2})(\d{4})-`)
 
 // NewMichaelPage builds the adapter over the given client.
 func NewMichaelPage(c HTMLGetter) Source {
@@ -125,10 +128,30 @@ func (s michaelpage) FetchNewGated(ctx context.Context, e CompanyEntry, seen fun
 	country := michaelpageCountries[host]
 	return hydrateNew(ctx, hydration{Provider: "michaelpage", Noun: "posting", Plural: "postings", Unit: "posting pages",
 		MaxNewPerRun: s.maxNewPerRun, Workers: michaelpageDetailWorkers, Deadline: s.deadlineMargin}, tiles, seen, gate,
-		nil,
+		michaelpageNewestFirst,
 		func(t michaelpageTile) Job { return michaelpageBaseJob(t, country) },
 		func(t michaelpageTile) any { return t.id },
 		s.detail)
+}
+
+// michaelpageNewestFirst orders the unseen tiles by the creation month in their reference
+// (jn-MMYYYY-id), then id, so the detail budget buys the newest postings: featured tiles are
+// listed first whatever their age.
+func michaelpageNewestFirst(tiles []michaelpageTile) {
+	key := func(t michaelpageTile) string {
+		m := michaelpageRefMonth.FindStringSubmatch(t.url)
+		if m == nil {
+			return ""
+		}
+		return m[2] + m[1] // YYYYMM
+	}
+	sort.SliceStable(tiles, func(i, j int) bool {
+		ki, kj := key(tiles[i]), key(tiles[j])
+		if ki != kj {
+			return ki > kj
+		}
+		return len(tiles[i].id) > len(tiles[j].id) || (len(tiles[i].id) == len(tiles[j].id) && tiles[i].id > tiles[j].id)
+	})
 }
 
 // list reads the listing to its end. Any page failing fails the board, because the board is
@@ -265,7 +288,11 @@ func michaelpageBaseJob(t michaelpageTile, country string) Job {
 		Description:       michaelpageTileBody(t),
 		FallbackCountries: []string{country},
 	}
-	if lo, hi, cur, period := michaelpageSalary(t.salary); period != "" {
+	salary := michaelpageSalary
+	if country == "in" {
+		salary = inrSalary // lakh labels ("INR 12.5 Lacs per year") have one parser
+	}
+	if lo, hi, cur, period := salary(t.salary); period != "" {
 		j.SalaryMin, j.SalaryMax, j.SalaryCurrency, j.SalaryPeriod = lo, hi, cur, period
 	}
 	return j
@@ -302,7 +329,7 @@ func (s michaelpage) detail(ctx context.Context, t michaelpageTile) (Job, bool, 
 	}
 	j := michaelpageBaseJob(t, michaelpageCountryOf(t.url))
 	body := sanitizeHTML(html.UnescapeString(p.Description))
-	if strings.TrimSpace(body) == "" {
+	if strings.TrimSpace(textFromHTML(body)) == "" {
 		return Job{}, false, errors.New("posting page carries no body")
 	}
 	j.Description = body
@@ -325,9 +352,22 @@ func michaelpageCountryOf(rawURL string) string {
 	return michaelpageCountries[michaelpageHost(u.Host)]
 }
 
-// FullBoardListing: the walk reads the board to its 404 and is checked against the total the
-// first page states; any page failing, a short read or the page ceiling fails the crawl.
-func (michaelpage) FullBoardListing() {}
+// Aggregator: the postings are the agency's, naming no employer, and the stored URL is the
+// agency's page, not an employer's own. Not FullBoardListing: a walk over ~100 pages of a busy
+// board may miss a few postings that shifted past a page boundary, and the adapter accepts that
+// (see michaelpageMinShare), so it cannot prove a posting's absence; closing is left to the
+// company-scope unseen sweep.
+func (michaelpage) Aggregator() {}
+
+// CanonicalBoard spells a board as the bare lower-case host, so "www.michaelpage.com.au" and
+// "michaelpage.com.au" are one board (a posting's stored identity carries the board).
+func (michaelpage) CanonicalBoard(_ context.Context, board string) (string, error) {
+	// An unknown host is ValidateBoard's business; it is returned unchanged.
+	if _, ok := michaelpageCountries[michaelpageHost(board)]; !ok {
+		return board, nil
+	}
+	return michaelpageHost(board), nil
+}
 
 var michaelpageSalaryNumber = regexp.MustCompile(`([A-Z]{1,3}\$?)\s?([0-9][0-9,]*)(?:\s*-\s*[A-Z]{0,3}\$?\s?([0-9][0-9,]*))?`)
 

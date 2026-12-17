@@ -38,7 +38,9 @@ const ROUTE_LIMITS = {
   // 2026-12-01: checkout attribution (source/from on the Stripe session) adds ~100 B; 357.7 kB: the measured 356.7 kB plus ~1 kB of room.
   // 2026-12-08: the phone header fixes (reality facts rendered one by one, the backer mark
   // moved beside the company) tip it 80 B over; 358.8 kB: the measured 357.78 kB plus ~1 kB of room.
-  '/jobs/[slug]': 358_800,
+  // 2026-12-17: two more source labels (michaelpage, and its key in SOURCE_VALUES) tip it 125 B over;
+  // 359.9 kB: the measured 358.93 kB plus ~1 kB of room.
+  '/jobs/[slug]': 359_900,
   '/companies/[slug]': 275_900,
   // The CV-first flow replaced the seven-step tour on 2026-11-12: 180.9 kB measured, plus ~10%.
   // 2026-12-11: one input, the profile panel, the reading checklist and live matches (the skill

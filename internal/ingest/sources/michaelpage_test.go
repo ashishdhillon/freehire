@@ -2,6 +2,7 @@ package sources
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -147,9 +148,11 @@ func TestMichaelPageFailsAShortWalk(t *testing.T) {
 
 func TestMichaelPageFailsWhenALaterPageFails(t *testing.T) {
 	f := newMPFake(t)
-	f.pages[mpListing0] = strings.Replace(f.fixture("listing-au.html"), "<span>576</span>", "<span>33</span>", 1)
+	// The stated total (3) matches what page 0 carries, so only the 503 can fail the walk.
 	f.codes[mpListing1] = http.StatusServiceUnavailable
-	if _, err := newMichaelPage(f).Fetch(context.Background(), CompanyEntry{Board: "michaelpage.com.au"}); err == nil {
+	_, err := newMichaelPage(f).Fetch(context.Background(), CompanyEntry{Board: "michaelpage.com.au"})
+	var se *StatusError
+	if err == nil || !errors.As(err, &se) || se.Code != http.StatusServiceUnavailable {
 		t.Fatal("a later listing page failing must fail the board, which is swept by what the walk saw")
 	}
 }
@@ -253,4 +256,39 @@ func TestMichaelPageTilesOfOtherSitesCarryTheirSalary(t *testing.T) {
 // GetHTMLString parses a body the way GetHTML would.
 func (*mpFake) GetHTMLString(body string) (*html.Node, error) {
 	return html.Parse(strings.NewReader(body))
+}
+
+func TestMichaelPageBuysTheNewestPostingFirst(t *testing.T) {
+	f := newMPFake(t)
+	s := newMichaelPage(f)
+	s.maxNewPerRun = 1
+	if _, err := s.Fetch(context.Background(), CompanyEntry{Board: "michaelpage.com.au"}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.fetched(mpHRURL) || f.fetched(mpTrainer) {
+		t.Errorf("the one page bought was not the newest (December) posting: %v", f.got)
+	}
+}
+
+func TestMichaelPageIndianSalaryUsesTheLakhParser(t *testing.T) {
+	tile := michaelpageTile{id: "1", url: "https://www.michaelpage.co.in/job-detail/x/ref/jn-122026-1", title: "X", salary: "INR 12.5 Lacs per year"}
+	j := michaelpageBaseJob(tile, "in")
+	if j.SalaryCurrency != "INR" || j.SalaryMin == nil || *j.SalaryMin != 1_250_000 || j.SalaryPeriod != "year" {
+		t.Errorf("salary = %v %s %s", j.SalaryMin, j.SalaryCurrency, j.SalaryPeriod)
+	}
+}
+
+func TestMichaelPageCanonicalBoard(t *testing.T) {
+	s := michaelpage{}
+	for in, want := range map[string]string{"www.michaelpage.com.au": "michaelpage.com.au", "MichaelPage.CA": "michaelpage.ca", "example.com": "example.com"} {
+		if got, err := s.CanonicalBoard(context.Background(), in); err != nil || got != want {
+			t.Errorf("%q -> %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestMichaelPageIsAnAggregatorNotAnATS(t *testing.T) {
+	if k := ProviderKind(map[string]Source{"michaelpage": michaelpage{}}, "michaelpage"); k != KindAggregator {
+		t.Errorf("kind = %s", k)
+	}
 }
